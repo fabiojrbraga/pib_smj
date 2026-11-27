@@ -12,6 +12,7 @@ const state = {
   busy: false,
   controls: {},
   pinnedSavedRowIds: new Set(),
+  selectionAnchor: null,
   ai: {
     enabled: false,
     limits: {
@@ -1106,11 +1107,52 @@ function clearSelectionOutsideActiveRows() {
   }
 
   const activeRows = new Set(getActiveRowComponents());
+  if (!activeRows.has(state.selectionAnchor)) state.selectionAnchor = null;
   state.table.getSelectedRows().forEach((rowComponent) => {
     if (!activeRows.has(rowComponent)) {
       rowComponent.deselect();
     }
   });
+}
+
+function selectRowWithRange(row, shiftKey) {
+  const rows = getActiveRowComponents();
+  const targetIndex = rows.indexOf(row);
+  const anchorIndex = rows.indexOf(state.selectionAnchor);
+  if (targetIndex < 0) return;
+  if (shiftKey && anchorIndex >= 0) {
+    const start = Math.min(targetIndex, anchorIndex);
+    const end = Math.max(targetIndex, anchorIndex);
+    rows.slice(start, end + 1).forEach((item) => item.select());
+  } else {
+    row.toggleSelect();
+    state.selectionAnchor = row;
+  }
+}
+
+function rangeSelectionFormatter(cell) {
+  const row = cell.getRow();
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.setAttribute("aria-label", "Selecionar linha");
+  checkbox.dataset.rangeSelection = "";
+  checkbox.checked = row.isSelected();
+  let shiftKey = false;
+  checkbox.addEventListener("click", (event) => {
+    event.stopPropagation();
+    shiftKey = event.shiftKey;
+  });
+  checkbox.addEventListener("change", () => {
+    selectRowWithRange(row, shiftKey);
+    checkbox.checked = row.isSelected();
+    shiftKey = false;
+  });
+  return checkbox;
+}
+
+function syncRangeSelectionCheckbox(row) {
+  const checkbox = row.getElement()?.querySelector("input[data-range-selection]");
+  if (checkbox) checkbox.checked = row.isSelected();
 }
 
 function saveButtonFormatter(cell) {
@@ -1254,7 +1296,7 @@ function createGrid(lookups, rows) {
     rowFormatter: applySavedRowClass,
     rowUpdated: applySavedRowClass,
     rowHeader: {
-      formatter: "rowSelection",
+      formatter: rangeSelectionFormatter,
       titleFormatter: "rowSelection",
       titleFormatterParams: {
         rowRange: "active",
@@ -1267,7 +1309,7 @@ function createGrid(lookups, rows) {
       resizable: false,
       cellClick: (event, cell) => {
         event.stopPropagation();
-        cell.getRow().toggleSelect();
+        selectRowWithRange(cell.getRow(), event.shiftKey);
       },
     },
     columns: [
@@ -1422,6 +1464,11 @@ function createGrid(lookups, rows) {
         headerFilter: "input",
       },
     ],
+  });
+  state.table.on("rowSelected", syncRangeSelectionCheckbox);
+  state.table.on("rowDeselected", syncRangeSelectionCheckbox);
+  state.table.on("dataFiltered", () => {
+    if (!getActiveRowComponents().includes(state.selectionAnchor)) state.selectionAnchor = null;
   });
 }
 
@@ -1851,6 +1898,8 @@ async function fetchLookupsAndRows() {
     state.table.destroy();
     state.table = null;
   }
+
+  state.selectionAnchor = null;
 
   state.pinnedSavedRowIds.clear();
 
