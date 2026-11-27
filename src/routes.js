@@ -20,6 +20,8 @@ router.post("/operation-password/verify", operationPasswordController.verifyOper
 router.get("/cadlan2", cadlan2Controller.listRows);
 router.put("/cadlan2/batch", cadlan2Controller.saveBatch);
 router.put("/cadlan2/row", cadlan2Controller.saveRow);
+router.put("/cadlan2/split", cadlan2Controller.saveSplit);
+router.delete("/cadlan2/split", cadlan2Controller.deleteSplit);
 router.post("/cadlan2/commit", cadlan2Controller.commitBatch);
 router.get("/cadlan2/ai/status", cadlan2AiController.getStatus);
 router.post("/cadlan2/ai/suggest", cadlan2AiController.suggestRows);

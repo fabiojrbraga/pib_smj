@@ -140,7 +140,7 @@ const requestRowSchema = z.object({
   ),
   aux_extrato_desc: normalizeOptionalText(300),
   aux_extrato_dc: auxDebitCreditSchema,
-  aux_extrato_fitid: normalizeOptionalText(120),
+  aux_extrato_fitid: normalizeOptionalText(140),
 });
 
 const requestSchema = z.object({

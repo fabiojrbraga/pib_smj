@@ -1,6 +1,7 @@
 const { pool } = require("../../../db/pool");
 const { withTransaction } = require("../../../db/transaction");
 const { ensureCadlan2Schema } = require("./cadlan2.schema");
+const { ValidationError } = require("../../shared/errors");
 
 function normalizeExtractFitId(value) {
   const normalized = String(value || "").trim();
@@ -30,7 +31,7 @@ async function listCadlan2(db = pool) {
         lan_idmin,
         aux_extrato_desc,
         aux_extrato_dc,
-        aux_extrato_fitid
+        aux_extrato_fitid, aux_ofx_grupo, aux_ofx_fitid_original, aux_ofx_valor_original, aux_ofx_versao
       FROM cadlan2
       ORDER BY id
     `
@@ -52,7 +53,7 @@ async function getCadlan2RowById(id, db = pool) {
         lan_idmin,
         aux_extrato_desc,
         aux_extrato_dc,
-        aux_extrato_fitid
+        aux_extrato_fitid, aux_ofx_grupo, aux_ofx_fitid_original, aux_ofx_valor_original, aux_ofx_versao
       FROM cadlan2
       WHERE id = ?
       LIMIT 1
@@ -130,8 +131,8 @@ async function insertCadlan2Row(row, db = pool) {
         lan_idmin,
         aux_extrato_desc,
         aux_extrato_dc,
-        aux_extrato_fitid
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        aux_extrato_fitid, aux_ofx_grupo, aux_ofx_fitid_original, aux_ofx_valor_original, aux_ofx_versao
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
     [
       row.lan_idmem,
@@ -143,6 +144,7 @@ async function insertCadlan2Row(row, db = pool) {
       row.aux_extrato_desc,
       row.aux_extrato_dc,
       normalizeExtractFitId(row.aux_extrato_fitid),
+      row.aux_ofx_grupo || null, row.aux_ofx_fitid_original || null, row.aux_ofx_valor_original || null, row.aux_ofx_versao || 0,
     ]
   );
 
@@ -162,7 +164,7 @@ async function updateCadlan2Row(id, row, db = pool) {
         lan_idmin = ?,
         aux_extrato_desc = ?,
         aux_extrato_dc = ?,
-        aux_extrato_fitid = ?
+        aux_extrato_fitid = ?, aux_ofx_grupo = ?, aux_ofx_fitid_original = ?, aux_ofx_valor_original = ?, aux_ofx_versao = ?
       WHERE id = ?
     `,
     [
@@ -175,6 +177,7 @@ async function updateCadlan2Row(id, row, db = pool) {
       row.aux_extrato_desc,
       row.aux_extrato_dc,
       normalizeExtractFitId(row.aux_extrato_fitid),
+      row.aux_ofx_grupo || null, row.aux_ofx_fitid_original || null, row.aux_ofx_valor_original || null, row.aux_ofx_versao || 0,
       id,
     ]
   );
@@ -188,6 +191,8 @@ async function updateCadlan2Row(id, row, db = pool) {
 
 async function replaceCadlan2Batch(rows) {
   return withTransaction(async (connection) => {
+    const [groups] = await connection.query("SELECT id FROM cadlan2 WHERE aux_ofx_grupo IS NOT NULL LIMIT 1 FOR UPDATE");
+    if (groups.length) throw new ValidationError("Salvamento em lote indisponivel enquanto houver rateios. Salve as linhas individualmente.");
     await connection.query("DELETE FROM cadlan2");
 
     const values = rows.map((item) => [
@@ -200,6 +205,7 @@ async function replaceCadlan2Batch(rows) {
       item.aux_extrato_desc,
       item.aux_extrato_dc,
       normalizeExtractFitId(item.aux_extrato_fitid),
+      item.aux_ofx_grupo || null, item.aux_ofx_fitid_original || null, item.aux_ofx_valor_original || null, item.aux_ofx_versao || 0,
     ]);
 
     await connection.query(
@@ -213,7 +219,7 @@ async function replaceCadlan2Batch(rows) {
           lan_idmin,
           aux_extrato_desc,
           aux_extrato_dc,
-          aux_extrato_fitid
+          aux_extrato_fitid, aux_ofx_grupo, aux_ofx_fitid_original, aux_ofx_valor_original, aux_ofx_versao
         ) VALUES ?
       `,
       [values]
@@ -236,10 +242,10 @@ async function findCadlan2RowsByExtractFitIds(fitIds, db = pool) {
         id,
         aux_extrato_fitid
       FROM cadlan2
-      WHERE aux_extrato_fitid IN (?)
+      WHERE aux_extrato_fitid IN (?) OR aux_ofx_fitid_original IN (?)
       ORDER BY id
     `,
-    [normalizedFitIds]
+    [normalizedFitIds, normalizedFitIds]
   );
 
   return rows.map((row) => ({
@@ -359,6 +365,22 @@ async function commitCadlan2ToCadlan(selectedIds) {
   }
 
   return withTransaction(async (connection) => {
+    const [groups] = await connection.query(`SELECT id, aux_ofx_grupo, lan_valor, aux_ofx_valor_original, aux_ofx_versao
+      FROM cadlan2 WHERE aux_ofx_grupo IN (SELECT aux_ofx_grupo FROM
+      (SELECT aux_ofx_grupo FROM cadlan2 WHERE id IN (?) AND aux_ofx_grupo IS NOT NULL) selected_groups)
+      FOR UPDATE`, [normalizedSelectedIds]);
+    const selected = new Set(normalizedSelectedIds);
+    const grouped = new Map();
+    for (const row of groups) {
+      if (!selected.has(Number(row.id))) throw new ValidationError("Selecione todas as parcelas do rateio para enviar a cadlan.");
+      const values = grouped.get(row.aux_ofx_grupo) || { sum: 0, total: Math.round(Number(row.aux_ofx_valor_original) * 100) };
+      if (values.total !== Math.round(Number(row.aux_ofx_valor_original) * 100)) throw new ValidationError("Valores originais do rateio inconsistentes.");
+      values.sum += Math.round(Number(row.lan_valor) * 100);
+      grouped.set(row.aux_ofx_grupo, values);
+    }
+    for (const values of grouped.values()) {
+      if (values.sum !== values.total) throw new ValidationError("A soma das parcelas difere do valor original.");
+    }
     const [result] = await connection.query(
       `
         INSERT INTO cadlan (

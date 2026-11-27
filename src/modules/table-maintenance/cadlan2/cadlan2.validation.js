@@ -52,7 +52,7 @@ const auxExtractFitIdSchema = z.preprocess(
 
     return String(value).trim();
   },
-  z.string().max(120)
+  z.string().max(140)
 );
 
 const memberIdSchema = z.preprocess(
@@ -104,6 +104,10 @@ const rowSchema = z.object({
   aux_extrato_desc: auxDescriptionSchema,
   aux_extrato_dc: auxDebitCreditSchema,
   aux_extrato_fitid: auxExtractFitIdSchema,
+  aux_ofx_grupo: z.string().trim().max(64).nullable().optional(),
+  aux_ofx_fitid_original: z.string().trim().max(120).nullable().optional(),
+  aux_ofx_valor_original: z.coerce.number().positive().max(99999999.99).nullable().optional(),
+  aux_ofx_versao: z.coerce.number().int().min(0).default(0),
 });
 
 const optionalIdSchema = z.preprocess(
@@ -146,6 +150,10 @@ function normalizeRows(rows) {
     aux_extrato_desc: row.aux_extrato_desc.trim(),
     aux_extrato_dc: row.aux_extrato_dc,
     aux_extrato_fitid: row.aux_extrato_fitid,
+    aux_ofx_grupo: row.aux_ofx_grupo || null,
+    aux_ofx_fitid_original: row.aux_ofx_fitid_original || null,
+    aux_ofx_valor_original: row.aux_ofx_valor_original || null,
+    aux_ofx_versao: row.aux_ofx_versao,
   }));
 }
 
@@ -160,6 +168,10 @@ function normalizeRow(row) {
     aux_extrato_desc: row.aux_extrato_desc.trim(),
     aux_extrato_dc: row.aux_extrato_dc,
     aux_extrato_fitid: row.aux_extrato_fitid,
+    aux_ofx_grupo: row.aux_ofx_grupo || null,
+    aux_ofx_fitid_original: row.aux_ofx_fitid_original || null,
+    aux_ofx_valor_original: row.aux_ofx_valor_original || null,
+    aux_ofx_versao: row.aux_ofx_versao,
   };
 
   if (Number.isInteger(row.id) && row.id > 0) {

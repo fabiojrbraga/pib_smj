@@ -49,9 +49,19 @@ async function commitBatch(req, res, next) {
   }
 }
 
+async function saveSplit(req, res, next) {
+  try { res.json(await service.saveCadlan2Split(req.body)); } catch (error) { next(error); }
+}
+
+async function deleteSplit(req, res, next) {
+  try { assertOperationPassword(req.body); res.json(await service.deleteCadlan2Split(req.body)); } catch (error) { next(error); }
+}
+
 module.exports = {
   listRows,
   saveBatch,
   saveRow,
+  saveSplit,
+  deleteSplit,
   commitBatch,
 };

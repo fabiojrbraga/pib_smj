@@ -920,7 +920,12 @@ function markRowAsSavedInCadlan2(row) {
   return {
     ...row,
     __saved_in_cadlan2: true,
+    __split_snapshot: row.aux_ofx_grupo ? splitRowSnapshot(row) : null,
   };
+}
+
+function splitRowSnapshot(row) {
+  return JSON.stringify([row.lan_idmem, row.lan_deslan, String(row.lan_valor), row.lan_datlan, row.lan_lanope, row.lan_idmin]);
 }
 
 function markRowAsUnsavedInCadlan2(row) {
@@ -946,6 +951,7 @@ function isCompletelyBlankRow(row) {
 
 function normalizeUnsavedRowForStorage(row) {
   return {
+    ...(row.id ? { id: row.id } : {}),
     lan_idmem: row.lan_idmem ?? "",
     lan_deslan: row.lan_deslan ?? "",
     lan_valor: row.lan_valor ?? "",
@@ -955,6 +961,10 @@ function normalizeUnsavedRowForStorage(row) {
     aux_extrato_desc: row.aux_extrato_desc ?? "",
     aux_extrato_dc: row.aux_extrato_dc ?? "",
     aux_extrato_fitid: row.aux_extrato_fitid ?? "",
+    aux_ofx_grupo: row.aux_ofx_grupo || null,
+    aux_ofx_fitid_original: row.aux_ofx_fitid_original || null,
+    aux_ofx_valor_original: row.aux_ofx_valor_original || null,
+    aux_ofx_versao: row.aux_ofx_versao || 0,
   };
 }
 
@@ -967,7 +977,7 @@ function buildImportedFitIdSet(rowsData = null) {
 
   return new Set(
     sourceRows
-      .map((row) => normalizeExtractFitId(row.aux_extrato_fitid))
+      .map((row) => normalizeExtractFitId(row.aux_ofx_fitid_original || row.aux_extrato_fitid))
       .filter((fitId) => fitId)
   );
 }
@@ -1650,6 +1660,8 @@ function parseOfxTransactions(ofxText) {
         aux_extrato_desc: description,
         aux_extrato_dc: deriveDebitCredit(trnType, amount),
         aux_extrato_fitid: fitId,
+        aux_ofx_fitid_original: fitId || null,
+        aux_ofx_valor_original: Number(Math.abs(amount).toFixed(2)),
       })
     );
   });
@@ -1726,8 +1738,8 @@ function validateRowForSave(row, lineLabel, validationContext) {
     errors.push(`${lineLabel}: aux_extrato_desc excede 300 caracteres.`);
   }
 
-  if (auxExtractFitId.length > 120) {
-    errors.push(`${lineLabel}: aux_extrato_fitid excede 120 caracteres.`);
+  if (auxExtractFitId.length > 140) {
+    errors.push(`${lineLabel}: aux_extrato_fitid excede 140 caracteres.`);
   }
 
   if (rawAuxDebitCredit && !auxDebitCredit) {
@@ -1769,6 +1781,10 @@ function validateRowForSave(row, lineLabel, validationContext) {
       aux_extrato_desc: auxExtractDescription,
       aux_extrato_dc: auxDebitCredit,
       aux_extrato_fitid: auxExtractFitId,
+      aux_ofx_grupo: row.aux_ofx_grupo || null,
+      aux_ofx_fitid_original: row.aux_ofx_fitid_original || null,
+      aux_ofx_valor_original: row.aux_ofx_valor_original || null,
+      aux_ofx_versao: row.aux_ofx_versao || 0,
     },
   };
 }
@@ -1839,7 +1855,8 @@ async function fetchLookupsAndRows() {
   state.pinnedSavedRowIds.clear();
 
   const localUnsavedRows = loadUnsavedRowsFromLocalStorage();
-  const savedRowsFromDatabase = cadlan2Data.rows.map((row) => markRowAsSavedInCadlan2(row));
+  const draftIds = new Set(localUnsavedRows.map((row) => Number(row.id)).filter(Boolean));
+  const savedRowsFromDatabase = cadlan2Data.rows.filter((row) => !draftIds.has(Number(row.id))).map((row) => markRowAsSavedInCadlan2(row));
   createGrid(lookups, [...savedRowsFromDatabase, ...localUnsavedRows]);
   applyGridFilters();
 
@@ -1885,10 +1902,109 @@ function handleAddRow() {
   persistUnsavedRowsToLocalStorage();
 }
 
+async function handleSplitRow() {
+  const selected = getActiveSelectedRows();
+  if (selected.length !== 1) {
+    setStatus("Selecione uma unica linha importada do OFX para ratear.", "error");
+    return;
+  }
+  const component = selected[0];
+  const row = component.getData();
+  if (row.aux_ofx_grupo || (!row.aux_ofx_valor_original && !row.aux_extrato_fitid)) {
+    setStatus("Selecione um movimento OFX ainda nao rateado.", "error");
+    return;
+  }
+  const answer = window.prompt("Informe o numero de parcelas (2 a 100):", "2");
+  if (answer === null) return;
+  const count = Number(answer.trim());
+  const total = Math.round(Number(row.aux_ofx_valor_original || parseMoneyInput(row.lan_valor)) * 100);
+  if (!Number.isInteger(count) || count < 2 || count > 100 || !Number.isSafeInteger(total) || count > total) {
+    setStatus("Informe de 2 a 100 parcelas, com pelo menos um centavo por parcela.", "error");
+    return;
+  }
+  const random = new Uint8Array(16);
+  crypto.getRandomValues(random);
+  const group = Array.from(random, (item) => item.toString(16).padStart(2, "0")).join("");
+  const original = row.aux_ofx_fitid_original || row.aux_extrato_fitid || null;
+  const base = Math.floor(total / count);
+  const remainder = total % count;
+  const parts = Array.from({ length: count }, (_, index) => markRowAsUnsavedInCadlan2({
+    ...row,
+    id: index === 0 ? row.id : undefined,
+    lan_valor: (base + (index < remainder ? 1 : 0)) / 100,
+    aux_extrato_fitid: `${original || group}_${index + 1}`,
+    aux_ofx_grupo: group,
+    aux_ofx_fitid_original: original,
+    aux_ofx_valor_original: total / 100,
+  }));
+  await component.delete();
+  await state.table.addData(parts, false);
+  persistUnsavedRowsToLocalStorage();
+  setStatus(`Movimento dividido em ${count} parcelas. Ajuste os valores e salve uma das parcelas.`, "success");
+}
+
+async function handleSaveSplit(group) {
+  const components = state.table.getRows().filter((row) => row.getData().aux_ofx_grupo === group)
+    .sort((a, b) => Number(a.getData().aux_extrato_fitid.match(/_(\d+)$/)?.[1]) - Number(b.getData().aux_extrato_fitid.match(/_(\d+)$/)?.[1]));
+  const context = buildValidationContext();
+  const rows = [];
+  const errors = [];
+  for (const [index, component] of components.entries()) {
+    const data = component.getData();
+    const result = validateRowForSave(data, `Parcela ${index + 1}`, context);
+    errors.push(...result.errors);
+    if (data.id) result.row.id = Number(data.id);
+    rows.push(result.row);
+  }
+  const total = Math.round(Number(rows[0]?.aux_ofx_valor_original) * 100);
+  const sum = rows.reduce((value, row) => value + Math.round(row.lan_valor * 100), 0);
+  if (sum !== total) errors.push(`A soma das parcelas (${formatMoney(sum / 100)}) deve ser igual ao valor original (${formatMoney(total / 100)}).`);
+  if (errors.length) { setStatus(errors.join("\n"), "error"); return; }
+  setBusy(true);
+  try {
+    const result = await requestJson("/cadlan2/split", { method: "PUT", body: JSON.stringify({ rows }) });
+    for (const [index, row] of result.rows.entries()) {
+      await components[index].update(markRowAsSavedInCadlan2(row));
+      state.pinnedSavedRowIds.add(Number(row.id));
+    }
+    persistUnsavedRowsToLocalStorage();
+    applyGridFilters();
+    setStatus(`${result.rows.length} parcelas salvas com sucesso.`, "success");
+  } catch (error) { setStatus(error.message, "error"); }
+  finally { setBusy(false); }
+}
+
 async function handleDeleteRows() {
   const selectedRows = getActiveSelectedRows();
   if (selectedRows.length === 0) {
     setStatus("Selecione ao menos uma linha para exclusao.");
+    return;
+  }
+
+  const splitGroup = selectedRows.find((row) => row.getData().aux_ofx_grupo)?.getData().aux_ofx_grupo;
+  if (splitGroup) {
+    const groupRows = state.table.getRows().filter((row) => row.getData().aux_ofx_grupo === splitGroup);
+    if (selectedRows.length !== groupRows.length || selectedRows.some((row) => row.getData().aux_ofx_grupo !== splitGroup)) {
+      setStatus("Selecione todas as parcelas de um unico rateio para exclui-lo.", "error");
+      return;
+    }
+    const data = groupRows.map((row) => row.getData());
+    const restoreOriginal = data.some((row) => !isSavedCadlan2Row(row) && row.id);
+    const password = await requestOperationPassword("Excluir rateio");
+    if (password === null) return;
+    setBusy(true);
+    try {
+      if (data.every(isSavedCadlan2Row)) {
+        await requestJson("/cadlan2/split", { method: "DELETE", body: JSON.stringify({ group: splitGroup, ids: data.map((row) => row.id), version: data[0].aux_ofx_versao, operationPassword: password }) });
+      } else {
+        await verifyOperationPassword(password);
+      }
+      for (const row of groupRows) await row.delete();
+      persistUnsavedRowsToLocalStorage();
+      if (restoreOriginal) await fetchLookupsAndRows();
+      setStatus(restoreOriginal ? "Rateio descartado e movimento original restaurado." : "Rateio excluido.", "success");
+    } catch (error) { setStatus(error.message, "error"); }
+    finally { setBusy(false); }
     return;
   }
 
@@ -1948,6 +2064,10 @@ async function handleSave() {
 
 async function handleSaveRow(rowComponent) {
   const rowData = rowComponent.getData();
+  if (rowData.aux_ofx_grupo) {
+    await handleSaveSplit(rowData.aux_ofx_grupo);
+    return;
+  }
   if (isBlankRow(rowData)) {
     setStatus("A linha selecionada esta em branco.");
     return;
@@ -1968,7 +2088,7 @@ async function handleSaveRow(rowComponent) {
 
     const payloadRow = validation.row;
     const persistedId = Number(rowData.id);
-    if (isSavedCadlan2Row(rowData) && Number.isInteger(persistedId) && persistedId > 0) {
+    if (Number.isInteger(persistedId) && persistedId > 0) {
       payloadRow.id = persistedId;
     }
 
@@ -2003,6 +2123,14 @@ async function handleCommit() {
   }
 
   const selectedSavedRowIds = getSelectedSavedCadlan2RowIds();
+  const selectedGroups = new Set(selectedRows.map((row) => row.getData().aux_ofx_grupo).filter(Boolean));
+  if (state.table.getRows().some((row) => {
+    const data = row.getData();
+    return selectedGroups.has(data.aux_ofx_grupo) && (!isSavedCadlan2Row(data) || data.__split_snapshot !== splitRowSnapshot(data));
+  })) {
+    setStatus("Salve todas as alteracoes do rateio antes de enviar para cadlan.", "error");
+    return;
+  }
   if (selectedSavedRowIds.length === 0) {
     setStatus("Selecione ao menos uma linha ja salva na cadlan2 para enviar.");
     return;
@@ -2486,6 +2614,7 @@ function bindControls() {
   state.controls.aiSummary = document.getElementById("aiSummary");
   state.controls.aiResults = document.getElementById("aiResults");
   state.controls.add = document.getElementById("addButton");
+  state.controls.split = document.getElementById("splitButton");
   state.controls.remove = document.getElementById("removeButton");
   state.controls.save = document.getElementById("saveButton");
   state.controls.commit = document.getElementById("commitButton");
@@ -2510,6 +2639,7 @@ function bindControls() {
   state.controls.aiApply?.addEventListener("click", handleAiApplySuggestions);
   state.controls.aiResults?.addEventListener("click", handleAiResultsClick);
   state.controls.add.addEventListener("click", handleAddRow);
+  state.controls.split.addEventListener("click", handleSplitRow);
   state.controls.remove.addEventListener("click", handleDeleteRows);
   state.controls.save?.addEventListener("click", handleSave);
   state.controls.commit.addEventListener("click", handleCommit);

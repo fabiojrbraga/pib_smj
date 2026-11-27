@@ -49,6 +49,12 @@ docker run --rm -p 3000:3000 -e DATABASE_URL="mariadb://usuario:senha@host-remot
 6. Conferir os dados.
 7. Selecionar na grade as linhas ja salvas em `cadlan2` e clicar em `Confirmar selecionadas e enviar para cadlan` para copiar somente esse subconjunto mantendo a `cadlan2`.
 
+### Ratear um movimento OFX
+
+Selecione um movimento importado, clique em `Ratear selecionada` e informe de 2 a 100 parcelas. A divisao inicial distribui os centavos entre elas; ajuste o valor e a classificacao de cada linha. Ao salvar qualquer parcela, todas serao validadas e salvas juntas: a soma deve ser igual ao valor original do OFX. Para enviar ou excluir um rateio salvo, selecione todas as suas parcelas. Ao excluir um rateio ainda nao salvo de um movimento que ja estava na cadlan2, o movimento original e restaurado.
+
+Os dados de origem e controle do rateio ficam em colunas auxiliares da propria `cadlan2`, adicionadas automaticamente na inicializacao. Para registros OFX antigos, o valor salvo no momento da migracao sera considerado o valor original.
+
 ## Estrutura preparada para expansao
 
 Ja existe um catalogo/registro de tabelas em `src/modules/table-maintenance/tableRegistry.js` para permitir adicionar novas telas de manutencao futuramente sem alterar a base principal.
